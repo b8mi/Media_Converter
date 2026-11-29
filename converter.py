@@ -1,4 +1,5 @@
 import json
+import hashlib
 import math
 import os
 import shutil
@@ -7,6 +8,7 @@ import tempfile
 from pathlib import Path
 
 CONFIG_FILE = Path.home() / ".media_converter_config.json"
+CONVERSION_HISTORY = []
 
 H264 = ["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
         "-c:v", "libx264", "-preset", "medium",
@@ -737,6 +739,98 @@ def run_ffmpeg(command, duration):
         return False, errors.read().decode(errors="replace")
 
 
+def fingerprint(path):
+    digest = hashlib.sha256()
+
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+
+    return digest.hexdigest()
+
+
+def commit_output(work, dest):
+    backup = None
+    signature = fingerprint(work)
+
+    try:
+        if dest.is_symlink():
+            raise ValueError("Cannot overwrite a symbolic link.")
+
+        if dest.exists():
+            with tempfile.NamedTemporaryFile(
+                prefix=".undo-",
+                dir=dest.parent,
+                delete=False
+            ) as temporary:
+                backup = Path(temporary.name)
+
+            shutil.copy2(dest, backup)
+
+        work.replace(dest)
+
+        CONVERSION_HISTORY.append((dest, backup, signature))
+
+    except BaseException:
+        if backup is not None:
+            backup.unlink(missing_ok=True)
+
+        raise
+
+
+def undo_conversion():
+    if not CONVERSION_HISTORY:
+        print("No conversions to undo in this session.")
+        return
+
+    dest, backup, signature = CONVERSION_HISTORY[-1]
+
+    try:
+        if dest.is_symlink() or not dest.is_file() or fingerprint(dest) != signature:
+            print("Output was moved, removed or modified. Undo refused to protect your files.")
+            return
+
+        if backup is not None:
+            action = "Restore the previous file"
+
+        else:
+            action = "Remove the converted output"
+
+        print(f"Last output: {dest}")
+
+        if not yes_no(f"{action}?"):
+            return
+
+        if dest.is_symlink() or not dest.is_file() or fingerprint(dest) != signature:
+            print("Output changed. Undo cancelled.")
+            return
+
+        if backup is not None:
+            backup.replace(dest)
+
+        else:
+            dest.unlink()
+
+        CONVERSION_HISTORY.pop()
+
+        print("Conversion undone. Source file untouched.")
+
+    except OSError as error:
+        print(f"Undo failed: {error}")
+
+
+def clear_history():
+    for dest, backup, signature in CONVERSION_HISTORY:
+        if backup is not None:
+            try:
+                backup.unlink(missing_ok=True)
+
+            except OSError as error:
+                print(f"Could not remove temporary backup {backup}: {error}")
+
+    CONVERSION_HISTORY.clear()
+
+
 def convert_safely(src, dest, ext, info, start, end, quality, batch=False):
     work = None
 
@@ -774,7 +868,7 @@ def convert_safely(src, dest, ext, info, start, end, quality, batch=False):
             print("Conversion produced an empty file.")
             return False
 
-        work.replace(dest)
+        commit_output(work, dest)
 
         print(f"Done! Saved to: {dest}")
         print(f"Output size: {format_size(dest.stat().st_size)}")
@@ -1074,12 +1168,13 @@ def convert_batch(encoders):
 def step_mode():
     print("\n1) Convert a single file")
     print("2) Convert multiple files")
+    print("3) Undo last conversion")
     print("q) Quit")
 
     while True:
         choice = ask("Mode [1]: ").lower() or "1"
 
-        if choice in ("1", "2", "q", "quit", "exit"):
+        if choice in ("1", "2", "3", "q", "quit", "exit"):
             return choice
 
         print("Invalid mode.")
@@ -1105,17 +1200,21 @@ def main():
             if mode in ("q", "quit", "exit"):
                 break
 
+            if mode == "3":
+                undo_conversion()
+                continue
+
             if mode == "1" and not convert_once(encoders):
                 break
 
             if mode == "2" and not convert_batch(encoders):
                 break
 
-            if not yes_no("\nStart another conversion?"):
-                break
-
     except (KeyboardInterrupt, EOFError):
         print()
+
+    finally:
+        clear_history()
 
     print("Goodbye!")
 
