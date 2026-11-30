@@ -1,11 +1,11 @@
 import hashlib
 import json
 import math
-import os
-import shutil
-import subprocess
 import tempfile
 from pathlib import Path
+import os
+import subprocess
+import shutil
 
 CONVERSION_HISTORY = []
 CONFIG_FILE = Path.home() / ".media_converter_config.json"
