@@ -1,4 +1,3 @@
-from pathlib import Path
 import hashlib
 import json
 import math
@@ -6,6 +5,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+from pathlib import Path
 
 CONVERSION_HISTORY = []
 CONFIG_FILE = Path.home() / ".media_converter_config.json"
@@ -60,16 +60,11 @@ def available_encoders():
             capture_output=True, text=True, check=True
         )
 
-        encoders = set()
-
-        for line in result.stdout.splitlines():
-            parts = line.split()
-
-            if len(parts) < 2:
-                continue
-
-            if len(parts[0]) == 6 and parts[0][0] in "VAS":
-                encoders.add(parts[1])
+        rows = (line.split() for line in result.stdout.splitlines())
+        encoders = {
+            parts[1] for parts in rows
+            if len(parts) >= 2 and len(parts[0]) == 6 and parts[0][0] in "VAS"
+        }
 
         return encoders or None
 
@@ -509,10 +504,7 @@ def format_time(seconds):
 
     result = f"{hours:02d}:{minutes:02d}:{seconds:02d}"
 
-    if milliseconds:
-        result += f".{milliseconds:03d}"
-
-    return result
+    return f"{result}.{milliseconds:03d}" if milliseconds else result
 
 
 def get_last_output():
@@ -547,18 +539,11 @@ def load_config():
 
 
 def menu_formats(info, encoders):
-    formats = []
-
-    for ext, (kind, required, args) in FORMATS.items():
-        if info is not None and not info[f"has_{kind}"]:
-            continue
-
-        if encoders is not None and not set(required).issubset(encoders):
-            continue
-
-        formats.append(ext)
-
-    return formats
+    return [
+        ext for ext, (kind, required, args) in FORMATS.items()
+        if (info is None or info[f"has_{kind}"])
+        and (encoders is None or set(required).issubset(encoders))
+    ]
 
 
 def parse_timestamp(raw):
